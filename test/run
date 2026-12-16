@@ -1,0 +1,123 @@
+#!/bin/bash
+# test/run — the checks and the signing, with keys made here and thrown away.
+# Needs python3, openssl, java, sbsigntools and JSIGN (see bin/get-jsign).
+#
+# KEEP=<dir> also signs the real files named by REAL_KERNEL="<version> <file>"
+# and REAL_LOADER="<version> <file>", and leaves the signatures and the
+# throwaway root in <dir>.
+
+set -euo pipefail
+
+root=$(realpath "${BASH_SOURCE[0]%/*}/..")
+: "${JSIGN:?set JSIGN to the Jsign jar}"
+work=$(mktemp -d); kms=""
+trap '[[ -z $kms ]] || kill "$kms"; rm -rf "$work"' EXIT
+cd "$work"
+
+pass() { echo "ok - $1"; }
+fail() { echo "not ok - $1"; [[ -z ${2:-} ]] || printf '%s\n' "$2"; exit 1; }
+sha() { sha256sum <"$1" | cut -d' ' -f1; }
+accepts() { # accepts <description> <package> <version> <file>
+  local out; out=$("$root/bin/check-efi" "$2" "$3" "$(sha "$4")" "$4" 2>&1) || fail "$1" "$out"
+  [[ $out == *"$2 $3"*"$(sha "$4")"* ]] || fail "$1" "$out"
+  pass "$1"
+}
+refuses() { # refuses <description> <expected words> <package> <version> <sha256> <file>
+  local out; out=$("$root/bin/check-efi" "${@:3}" 2>&1) && fail "$1" "$out"
+  [[ $out == "refused: "*"$2"* ]] || fail "$1" "$out"
+  pass "$1"
+}
+
+# --- bin/check-efi ---------------------------------------------------------
+kernel_release=7.3.8-arch1-1-aliasos kernel_version=7.3.8.arch1-1
+make_efi() { "$root/test/make-efi" "$@"; }
+make_efi kernel "$kernel_release" kernel.efi
+make_efi loader 262.2-1 loader.efi
+accepts "the kernel" linux-aliasos "$kernel_version" kernel.efi
+accepts "the boot loader" systemd-boot-aliasos-signed 262.2-1 loader.efi
+make_efi kernel 7.4.0-arch1-1.2-aliasos first.efi
+accepts "a kernel series' first release, and our own rebuild" linux-aliasos 7.4.arch1-1.2 first.efi
+
+refuses "a file with another SHA-256" "SHA-256 is" linux-aliasos "$kernel_version" "$(sha loader.efi)" kernel.efi
+refuses "a SHA-256 that isn't one" "64 lowercase hex" linux-aliasos "$kernel_version" "" kernel.efi
+refuses "a package we don't sign" "isn't a package" linux "$kernel_version" "$(sha kernel.efi)" kernel.efi
+refuses "another kernel version" "not 7.3.9-arch1-1-aliasos" linux-aliasos 7.3.9.arch1-1 "$(sha kernel.efi)" kernel.efi
+refuses "a version that isn't one" "isn't a linux-aliasos version" linux-aliasos '7.3.8.arch1-1 x' "$(sha kernel.efi)" kernel.efi
+refuses "another loader version" "isn't systemd-boot-aliasos-signed 262.3-1" systemd-boot-aliasos-signed 262.3-1 "$(sha loader.efi)" loader.efi
+refuses "the loader as the kernel" "unexpected sections" linux-aliasos "$kernel_version" "$(sha loader.efi)" loader.efi
+refuses "the kernel as the loader" "unexpected sections" systemd-boot-aliasos-signed 262.2-1 "$(sha kernel.efi)" kernel.efi
+make_efi kernel 7.3.8-arch1-1 arch.efi
+refuses "Arch's own kernel" "not $kernel_release" linux-aliasos "$kernel_version" "$(sha arch.efi)" arch.efi
+refuse_changed() { # refuse_changed <description> <change> <expected words>
+  make_efi loader 262.2-1 changed.efi "$2"
+  refuses "$1" "$3" systemd-boot-aliasos-signed 262.2-1 "$(sha changed.efi)" changed.efi
+}
+refuse_changed "a loader with an initramfs inside" extra-section "unexpected sections"
+refuse_changed "an ARM file" arm "not an x86_64"
+refuse_changed "a file that isn't an EFI application" not-efi "not an EFI application"
+refuse_changed "data after the last section" appended "after its last section"
+echo text >text.efi
+refuses "a file that isn't EFI at all" "not an EFI file" linux-aliasos "$kernel_version" "$(sha text.efi)" text.efi
+head -c 100 kernel.efi >short.efi
+refuses "a file cut short" "EFI" linux-aliasos "$kernel_version" "$(sha short.efi)" short.efi
+
+# --- bin/sign-efi ----------------------------------------------------------
+# The certificates have the shape the real ones have: a root, and a signing
+# certificate under it for the key in KMS.
+quiet() { "$@" >step.log 2>&1 || fail "$*" "$(<step.log)"; }
+new_root() { # new_root <dir>: a root, and a certificate from it for kms.key
+  mkdir "$1"
+  quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout "$1/root.key" -out "$1/root.pem" -subj "/CN=Throwaway root" -days 2 \
+    -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign
+  quiet openssl req -new -key kms.key -out "$1/signing.csr" -subj "/CN=Throwaway signer"
+  quiet openssl x509 -req -in "$1/signing.csr" -CA "$1/root.pem" -CAkey "$1/root.key" -CAcreateserial -out "$1/signing.pem" -days 2 \
+    -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=codeSigning\n')
+}
+quiet openssl genrsa -out kms.key 2048
+new_root certs
+new_root other
+quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout tls.key -out tls.pem -subj "/CN=cloudkms.googleapis.com" -days 2 \
+  -addext subjectAltName=DNS:cloudkms.googleapis.com
+quiet keytool -importcert -noprompt -alias tls -file tls.pem -keystore trust.p12 -storetype PKCS12 -storepass changeit
+"$root/test/fake-kms" kms.key tls.pem tls.key port & kms=$!
+for _ in {1..50}; do [[ -s port ]] && break; sleep 0.1; done
+export JAVA_TOOL_OPTIONS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=$(<port) -Djavax.net.ssl.trustStore=$work/trust.p12 -Djavax.net.ssl.trustStorePassword=changeit"
+export KMS_KEY=projects/test/locations/here/keyRings/ring/cryptoKeys/key/cryptoKeyVersions/1 KMS_TOKEN=throwaway-token CERTS="$work/certs"
+
+signs() { # signs <description> <file>
+  local out before; before=$(sha "$2"); rm -f out.sig
+  out=$("$root/bin/sign-efi" "$2" out.sig 2>&1) || fail "$1" "$out"
+  [[ $(sha "$2") == "$before" ]] || fail "$1: the file itself was changed"
+  cp "$2" attached.efi; quiet sbattach --attach out.sig attached.efi
+  sbverify --cert certs/root.pem attached.efi >/dev/null 2>&1 || fail "$1: verifies against the root"
+  ! sbverify --cert other/root.pem attached.efi >/dev/null 2>&1 || fail "$1: but not against another root"
+  pass "$1"
+}
+doesnt_sign() { # doesnt_sign <description> <expected words>
+  local out; rm -f out.sig
+  out=$("$root/bin/sign-efi" kernel.efi out.sig 2>&1) && fail "$1" "$out"
+  [[ $out == *"$2"* && ! -e out.sig ]] || fail "$1" "$out"
+  pass "$1"
+}
+signs "signs the kernel, and it verifies against the root only" kernel.efi
+cp out.sig kernel.sig
+signs "signs the boot loader" loader.efi
+cp kernel.efi signed.efi; quiet sbattach --attach kernel.sig signed.efi
+refuses "a file that is already signed" "already carries a signature" linux-aliasos "$kernel_version" "$(sha signed.efi)" signed.efi
+cp loader.efi swapped.efi; quiet sbattach --attach kernel.sig swapped.efi
+! sbverify --cert certs/root.pem swapped.efi >/dev/null 2>&1 || fail "one file's signature is no good on another"
+pass "one file's signature is no good on another"
+KMS_TOKEN=expired doesnt_sign "nothing without a valid token" "PERMISSION_DENIED"
+KMS_KEY=projects/test/locations/here/keyRings/ring/cryptoKeys/key doesnt_sign "nothing without an exact key version" "doesn't name a key version"
+cp certs/signing.pem other/signing.pem
+CERTS="$work/other" doesnt_sign "no signature leaves when it doesn't verify against the root" "doesn't verify"
+CERTS="$work/none" doesnt_sign "nothing before there are certificates" "there is no"
+
+# --- real files, by hand ---------------------------------------------------
+if [[ -n ${KEEP:-} ]]; then
+  read -r version file <<<"$REAL_KERNEL"; accepts "the real kernel" linux-aliasos "$version" "$file"
+  signs "signs the real kernel" "$file"; cp out.sig "$KEEP/$(sha "$file").sig"
+  read -r version file <<<"$REAL_LOADER"; accepts "the real boot loader" systemd-boot-aliasos-signed "$version" "$file"
+  signs "signs the real boot loader" "$file"; cp out.sig "$KEEP/$(sha "$file").sig"
+  cp certs/root.pem "$KEEP/root.pem"
+fi
