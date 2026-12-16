@@ -101,7 +101,6 @@ jobs:
     timeout-minutes: 5
     permissions:
       contents: write
-    concurrency: signatures-release
     steps:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -110,6 +109,4 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: |
-          gh release view signatures >/dev/null 2>&1 || gh release create signatures --title Signatures --notes "Detached Secure Boot signatures, named by the SHA-256 of the unsigned file."
-          gh release upload signatures "$SHA256.sig" --clobber
+        run: bin/publish-signature "$SHA256.sig"

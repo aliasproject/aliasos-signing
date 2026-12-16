@@ -5,7 +5,12 @@ set -euo pipefail
 url=http://archive.ubuntu.com/ubuntu/pool/main/s/sbsigntool/sbsigntool_0.9.4-3.1ubuntu7_amd64.deb
 sha256=ae14776b92b5ae136c1a122086eadedd2110075319df4f54632fba717c85c35f
 mkdir -p "$1"
-curl -fsSL --retry 3 -o "$1/sbsigntool.deb" "$url"
+code=$(curl -sSL --retry 3 -w '%{http_code}' -o "$1/sbsigntool.deb" "$url") || code=failed
+if [[ $code == 404 ]]; then
+  echo "Ubuntu no longer has $url. Update url and sha256 in bin/get-sbsigntools from the sbsigntool entry in http://archive.ubuntu.com/ubuntu/dists/noble/main/binary-amd64/Packages.gz (or noble-updates)." >&2
+  exit 1
+fi
+[[ $code == 200 ]] || { echo "couldn't download $url ($code)" >&2; exit 1; }
 echo "$sha256  $1/sbsigntool.deb" | sha256sum --check --quiet || { rm -f "$1/sbsigntool.deb"; exit 1; }
 dpkg-deb -x "$1/sbsigntool.deb" "$1"
 rm "$1/sbsigntool.deb"

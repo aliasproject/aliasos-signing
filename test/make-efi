@@ -13,11 +13,15 @@ if kind == "kernel":
     content = {}
 else:
     names = [".text", ".rodata", ".data", ".sbat", ".sdmagic", ".osrel", ".reloc"]
+    # The real 262.2-1 loader's .sbat, as built; other versions only differ
+    # in our own row.
     sbat = (
         "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
-        f"systemd-boot,1,The systemd Developers,systemd,{version.split('.')[0]},https://systemd.io/\n"
-        f"systemd-boot.aliasos,{2 if change == 'generation' else 1},aliasOS,systemd-boot-aliasos-signed,{version},https://aliasos.org\n"
-    )
+        "systemd-boot,1,The systemd Developers,systemd,262,https://systemd.io/\n"
+        "systemd-boot.aliasos,1,aliasOS,systemd-boot-aliasos-signed,262.2-1,https://aliasos.org\n"
+    ).replace(",262.2-1,", f",{version},")
+    if change == "generation":
+        sbat = sbat.replace("systemd-boot.aliasos,1,", "systemd-boot.aliasos,2,")
     if change == "extra-row":
         sbat += "grub,4,Evil,grub,2.06,https://example.com\n"
     content = {".sbat": sbat.encode(), ".sdmagic": f"#### LoaderInfo: systemd-boot {version}-aliasos ####".encode()}

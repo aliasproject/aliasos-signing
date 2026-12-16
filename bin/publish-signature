@@ -1,0 +1,16 @@
+#!/bin/bash
+# bin/publish-signature <sha256>.sig — add a signature to the signatures
+# release, making the release if this is the first. Runs that finish together
+# can both try to make it, so "already exists" is fine and each step retries.
+set -euo pipefail
+for attempt in 1 2 3 4 5; do
+  if ! gh release view signatures >/dev/null 2>&1; then
+    gh release create signatures --title Signatures \
+      --notes "Detached Secure Boot signatures, named by the SHA-256 of the unsigned file." 2>&1 ||
+      echo "couldn't make the release (another run may have); trying the upload anyway"
+  fi
+  gh release upload signatures "$1" --clobber && exit 0
+  sleep $((attempt * ${PUBLISH_RETRY_SECONDS:-5}))
+done
+echo "couldn't add $1 to the signatures release" >&2
+exit 1

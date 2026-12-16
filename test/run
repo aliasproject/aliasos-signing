@@ -62,6 +62,9 @@ refuse_changed() { # refuse_changed <description> <change> <expected words>
 refuse_changed "a loader with an initramfs inside" extra-section "unexpected sections"
 refuse_changed "a loader with another SBAT row" extra-row "its SBAT has changed"
 refuse_changed "a loader of another SBAT generation" generation "its SBAT has changed"
+make_efi kernel 7.3.8-arch1-1-aliasos digits.efi
+refuses "a version in other digits" "isn't a linux-aliasos version" linux-aliasos "７.3.8.arch1-1" "$(sha digits.efi)" digits.efi
+refuses "a loader version in other digits" "isn't a systemd-boot-aliasos-signed version" systemd-boot-aliasos-signed "２６２.2-1" "$(sha loader.efi)" loader.efi
 refuse_changed "an ARM file" arm "not an x86_64"
 refuse_changed "a file that isn't an EFI application" not-efi "not an EFI application"
 refuse_changed "data after the last section" appended "after its last section"
@@ -138,6 +141,27 @@ KMS_KEY=projects/test/locations/here/keyRings/ring/cryptoKeys/key doesnt_sign "n
 cp certs/signing.pem other/signing.pem
 CERTS="$work/other" doesnt_sign "no signature leaves when it doesn't verify against the root" "doesn't verify"
 CERTS="$work/none" doesnt_sign "nothing before there are certificates" "there is no"
+
+# --- bin/publish-signature ---------------------------------------------------
+# Three runs finishing together: the release is made by another run between
+# this one's look and its create, and the first upload fails.
+mkdir fakegh
+cat >fakegh/gh <<'GH'
+#!/bin/bash
+echo "$*" >>gh.log
+case "$1 $2" in
+  "release view") [[ -e made ]] ;;
+  "release create") touch made; echo "a release with the same tag name already exists" >&2; exit 1 ;;
+  "release upload") [[ $(grep -c upload gh.log) -ge 2 ]] ;;
+esac
+GH
+chmod +x fakegh/gh; touch one.sig
+out=$(PATH="$work/fakegh:$PATH" PUBLISH_RETRY_SECONDS=0 "$root/bin/publish-signature" one.sig 2>&1) || fail "a signature is added when another run made the release first" "$out"
+[[ $(grep -c 'release upload signatures one.sig --clobber' gh.log) == 2 ]] || fail "a signature is added when another run made the release first" "$(<gh.log)"
+pass "a signature is added when another run made the release first, after a failed upload"
+printf '#!/bin/bash\nexit 1\n' >fakegh/gh
+out=$(PATH="$work/fakegh:$PATH" PUBLISH_RETRY_SECONDS=0 "$root/bin/publish-signature" one.sig 2>&1) && fail "a signature that can't be added fails the run" "$out"
+pass "a signature that can't be added fails the run"
 
 # --- real files, by hand ---------------------------------------------------
 if [[ -n ${KEEP:-} ]]; then

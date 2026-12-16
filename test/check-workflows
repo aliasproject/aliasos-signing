@@ -10,11 +10,19 @@ import yaml
 
 root = pathlib.Path(__file__).resolve().parent.parent / ".github/workflows"
 problems = []
+# bin/get-sbsigntools fetches Ubuntu 24.04's sbsigntool.
+RUNNER = "ubuntu-24.04"
 
 
 def need(ok, why):
     if not ok:
         problems.append(why)
+
+
+def permissions_ok(where, value):
+    # A string (write-all, read-all) grants everything it names, a token included.
+    need(value is None or isinstance(value, dict), f"{where}: permissions are listed one by one")
+    return value if isinstance(value, dict) else {}
 
 
 sign = yaml.safe_load((root / "sign.yml").read_text())
@@ -23,23 +31,27 @@ need(list(sign[True]) == ["workflow_dispatch"], "sign.yml starts only by hand")
 need(sign.get("permissions") == {}, "sign.yml grants nothing by default")
 need(jobs["check"].get("if") == "github.ref == 'refs/heads/main'", "check runs only from main")
 need(jobs["sign"].get("needs") == "check", "sign needs check")
+need("if" not in jobs["sign"] and "if" not in jobs["publish"], "sign and publish run only when the job before them passed")
 need(jobs["sign"].get("environment") == "secure-boot-signing", "sign waits in the secure-boot-signing environment")
 need(jobs["sign"].get("permissions") == {"contents": "read", "id-token": "write"}, "sign may read and get a token")
 need(jobs["publish"].get("permissions") == {"contents": "write"}, "publish may write, and has no token")
-for name, job in jobs.items():
-    need(name == "sign" or "id-token" not in (job.get("permissions") or {}), f"only sign gets a token, not {name}")
-    need(name == "sign" or "environment" not in job, f"only sign uses the environment, not {name}")
-    need(str(job.get("runs-on", "")).startswith("ubuntu-"), f"{name} runs on GitHub's machines")
+need(all("concurrency" not in job for job in jobs.values()) and "concurrency" not in sign,
+     "no concurrency group: GitHub cancels a pending job when a newer one queues")
 
 for path in sorted(root.glob("*.yml")):
-    workflow = yaml.safe_load(path.read_text())
+    text = path.read_text()
+    workflow = yaml.safe_load(text)
+    top = permissions_ok(path.name, workflow.get("permissions"))
     for name, job in workflow["jobs"].items():
-        if path.name != "sign.yml":
-            need("id-token" not in str(workflow.get("permissions")) + str(job.get("permissions")), f"{path.name} gets no token")
-            need("environment" not in job, f"{path.name} uses no environment")
-        for step in job.get("steps", []):
-            if "uses" in step:
-                need(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), f"{path.name}: {step['uses']} is pinned to a commit")
+        mine = permissions_ok(f"{path.name} {name}", job.get("permissions"))
+        if (path.name, name) != ("sign.yml", "sign"):
+            need("id-token" not in top and "id-token" not in mine, f"{path.name} {name} gets no token")
+            need("environment" not in job, f"{path.name} {name} uses no environment")
+        need(job.get("runs-on") == RUNNER, f"{path.name} {name} runs on {RUNNER}")
+    for number, line in enumerate(text.splitlines(), 1):
+        if re.match(r"\s*(- )?uses:", line):
+            need(re.search(r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v[0-9][0-9.]*$", line),
+                 f"{path.name}:{number}: pinned to a commit, with its version as a comment")
 
 if problems:
     sys.exit("\n".join(f"not ok - {p}" for p in problems))
