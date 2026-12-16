@@ -51,9 +51,15 @@ for path in sorted(root.glob("*.yml")):
         # Nothing of this repository is there until a job checks it out.
         checked_out = False
         for step in job.get("steps", []):
-            checked_out |= str(step.get("uses", "")).startswith("actions/checkout@")
-            need(checked_out or not re.search(r"(^|[\s/])(bin|test)/", str(step.get("run", ""))),
-                 f"{path.name} {name}: checks out the repository before running {step.get('name', 'a step')}")
+            uses = str(step.get("uses", ""))
+            if uses.startswith("actions/checkout@"):
+                checked_out = True
+                # Only this run's own commit, where every other step expects it.
+                need(not {"ref", "path", "repository"} & set(step.get("with") or {}),
+                     f"{path.name} {name}: checks out this commit, in the workspace")
+            local = re.search(r"""(^|[\s;&|"'(])(\./)?(bin|test|certs)/""", str(step.get("run", ""))) or uses.startswith("./")
+            need(checked_out or not local,
+                 f"{path.name} {name}: checks out the repository before running {step.get('name', uses or 'a step')}")
     for number, line in enumerate(text.splitlines(), 1):
         if re.match(r"\s*(- )?uses:", line):
             need(re.search(r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v[0-9][0-9.]*$", line),
