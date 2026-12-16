@@ -1,0 +1,27 @@
+#!/bin/bash
+# bin/publish-signature <sha256>.sig — add a signature to the signatures
+# release of $GH_REPO, making the release if this is the first. Runs that
+# finish together can both try to make it, so "already exists" is fine and
+# each step retries.
+set -euo pipefail
+: "${GH_REPO:?}"
+attempts=5
+for (( attempt = 1; ; attempt++ )); do
+  # The status line, whatever gh's own messages say: only a 404 is missing.
+  answer=$(gh api --include "repos/$GH_REPO/releases/tags/signatures" 2>&1) || true
+  status=$(head -1 <<<"$answer" | awk '/^HTTP\// { print $2 }')
+  if [[ $status == 200 ]]; then
+    gh release upload signatures "$1" --clobber && exit 0
+  elif [[ $status == 404 ]]; then
+    gh release create signatures --title Signatures \
+      --notes "Detached Secure Boot signatures, named by the SHA-256 of the unsigned file." 2>&1 ||
+      echo "couldn't make the release (another run may have); trying the upload anyway"
+    gh release upload signatures "$1" --clobber && exit 0
+  else
+    echo "couldn't look up the signatures release: $(head -3 <<<"$answer")" >&2
+  fi
+  (( attempt < attempts )) || break
+  sleep $((attempt * ${PUBLISH_RETRY_SECONDS:-5}))
+done
+echo "couldn't add $1 to the signatures release" >&2
+exit 1

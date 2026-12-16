@@ -1,0 +1,25 @@
+name: Tests
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The workflows keep their promises
+        run: test/check-workflows
+      - name: Sign with a throwaway key, made here
+        run: |
+          bin/get-sbsigntools "$RUNNER_TEMP/sbsigntools"
+          bin/get-jsign "$RUNNER_TEMP/jsign.jar"
+          PATH="$RUNNER_TEMP/sbsigntools/usr/bin:$PATH" JSIGN="$RUNNER_TEMP/jsign.jar" test/run

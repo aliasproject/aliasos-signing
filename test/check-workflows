@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""test/check-workflows — the promises the Sign workflow makes, checked in its
+YAML: only main, the key only in the approved job, every action pinned."""
+
+import pathlib
+import re
+import sys
+
+import yaml
+
+root = pathlib.Path(__file__).resolve().parent.parent / ".github/workflows"
+problems = []
+# bin/get-sbsigntools fetches Ubuntu 24.04's sbsigntool.
+RUNNER = "ubuntu-24.04"
+
+
+def need(ok, why):
+    if not ok:
+        problems.append(why)
+
+
+def permissions_ok(where, value):
+    # A string (write-all, read-all) grants everything it names, a token included.
+    need(value is None or isinstance(value, dict), f"{where}: permissions are listed one by one")
+    return value if isinstance(value, dict) else {}
+
+
+sign = yaml.safe_load((root / "sign.yml").read_text())
+jobs = sign["jobs"]
+need(list(sign[True]) == ["workflow_dispatch"], "sign.yml starts only by hand")
+need(sign.get("permissions") == {}, "sign.yml grants nothing by default")
+need(jobs["check"].get("if") == "github.ref == 'refs/heads/main'", "check runs only from main")
+need(jobs["sign"].get("needs") == "check", "sign needs check")
+need("if" not in jobs["sign"] and "if" not in jobs["publish"], "sign and publish run only when the job before them passed")
+need(jobs["sign"].get("environment") == "secure-boot-signing", "sign waits in the secure-boot-signing environment")
+need(jobs["sign"].get("permissions") == {"contents": "read", "id-token": "write"}, "sign may read and get a token")
+need(jobs["publish"].get("permissions") == {"contents": "write"}, "publish may write, and has no token")
+need(all("concurrency" not in job for job in jobs.values()) and "concurrency" not in sign,
+     "no concurrency group: GitHub cancels a pending job when a newer one queues")
+
+for path in sorted(root.glob("*.yml")):
+    text = path.read_text()
+    workflow = yaml.safe_load(text)
+    top = permissions_ok(path.name, workflow.get("permissions"))
+    for name, job in workflow["jobs"].items():
+        mine = permissions_ok(f"{path.name} {name}", job.get("permissions"))
+        if (path.name, name) != ("sign.yml", "sign"):
+            need("id-token" not in top and "id-token" not in mine, f"{path.name} {name} gets no token")
+            need("environment" not in job, f"{path.name} {name} uses no environment")
+        need(job.get("runs-on") == RUNNER, f"{path.name} {name} runs on {RUNNER}")
+        # Nothing of this repository is there until a job checks it out.
+        checked_out = False
+        for step in job.get("steps", []):
+            uses = str(step.get("uses", ""))
+            if uses.startswith("actions/checkout@"):
+                checked_out = True
+                # Only this run's own commit, where every other step expects it.
+                need(not {"ref", "path", "repository"} & set(step.get("with") or {}),
+                     f"{path.name} {name}: checks out this commit, in the workspace")
+            local = re.search(r"""(^|[\s;&|"'(])(\./)?(bin|test|certs)/""", str(step.get("run", ""))) or uses.startswith("./")
+            need(checked_out or not local,
+                 f"{path.name} {name}: checks out the repository before running {step.get('name', uses or 'a step')}")
+    for number, line in enumerate(text.splitlines(), 1):
+        if re.match(r"\s*(- )?uses:", line):
+            need(re.search(r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v[0-9][0-9.]*$", line),
+                 f"{path.name}:{number}: pinned to a commit, with its version as a comment")
+
+if problems:
+    sys.exit("\n".join(f"not ok - {p}" for p in problems))
+print("ok - the workflows")

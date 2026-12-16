@@ -1,0 +1,117 @@
+#!/usr/bin/env python3
+"""Refuse anything that isn't one of aliasOS's two Secure Boot files.
+
+  bin/check-efi <package> <version> <sha256> <file>
+
+The file has to have that SHA-256, be an unsigned x86_64 EFI application with
+exactly the sections ours has, and name that package and version inside itself.
+A forged file could carry the same names, so this catches mistakes; comparing
+the SHA-256 before approving is what catches a swapped file.
+"""
+
+import hashlib
+import re
+import struct
+import sys
+
+MAX_SIZE = 64 * 1024 * 1024
+# Goes up with _sbat_generation in aliasos-pkgs, when old loaders are revoked.
+SBAT_GENERATION = 1
+
+
+class Refused(Exception):
+    pass
+
+
+def need(ok, why):
+    if not ok:
+        raise Refused(why)
+
+
+def sections(data):
+    """The sections of an unsigned x86_64 EFI application, by name."""
+    need(len(data) >= 0x40 and data[:2] == b"MZ", "not an EFI file")
+    pe = struct.unpack_from("<I", data, 0x3C)[0]
+    need(data[pe : pe + 4] == b"PE\0\0", "not an EFI file")
+    machine, count, _, _, _, opt_size, _ = struct.unpack_from("<HHIIIHH", data, pe + 4)
+    opt = pe + 24
+    need(machine == 0x8664, "not an x86_64 EFI file")
+    need(struct.unpack_from("<H", data, opt)[0] == 0x20B, "not a 64-bit EFI file")
+    need(struct.unpack_from("<H", data, opt + 68)[0] == 10, "not an EFI application")
+    # Data directory 4 is where a signature lives.
+    need(struct.unpack_from("<I", data, opt + 108)[0] > 4, "has no room for a signature")
+    need(struct.unpack_from("<II", data, opt + 144) == (0, 0), "already carries a signature")
+    found = {}
+    end = 0
+    for i in range(count):
+        at = opt + opt_size + 40 * i
+        name = data[at : at + 8].rstrip(b"\0").decode("ascii")
+        size, _, raw_size, raw = struct.unpack_from("<IIII", data, at + 8)
+        need(name not in found, f"has two {name} sections")
+        need(raw + raw_size <= len(data), f"is cut short in {name}")
+        found[name] = data[raw : raw + min(size, raw_size)]
+        end = max(end, raw + raw_size)
+    need(end == len(data), "has data after its last section")
+    return found
+
+
+def check_kernel(data, found, version):
+    need(set(found) == {".setup", ".compat", ".text", ".data"}, f"has unexpected sections: {' '.join(found)}")
+    # The boot protocol's version string: "<release> (<user>@<host>) #1 ...".
+    need(data[0x202:0x206] == b"HdrS", "not a Linux kernel")
+    at = struct.unpack_from("<H", data, 0x20E)[0] + 0x200
+    banner = data[at : at + 512].split(b"\0")[0].decode("ascii", "replace")
+    # Package 7.3.8.arch1-1 is release 7.3.8-arch1-1-aliasos; 7.4.arch1 is 7.4.0.
+    match = re.fullmatch(KERNEL_VERSION, version)
+    base, patch, arch, rel = match.groups()
+    release = f"{base}{patch or '.0'}-{arch}-{rel}-aliasos"
+    need(banner.startswith(f"{release} (linux-aliasos@aliasos) "), f"is kernel '{banner[:60]}', not {release}")
+
+
+def check_loader(_data, found, version):
+    need(
+        set(found) == {".text", ".rodata", ".data", ".sbat", ".sdmagic", ".osrel", ".reloc"},
+        f"has unexpected sections: {' '.join(found)}",
+    )
+    upstream = re.match(r"[0-9]+", version).group()
+    sbat = (
+        "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
+        f"systemd-boot,1,The systemd Developers,systemd,{upstream},https://systemd.io/\n"
+        f"systemd-boot.aliasos,{SBAT_GENERATION},aliasOS,systemd-boot-aliasos-signed,{version},https://aliasos.org\n"
+    )
+    need(found[".sbat"].rstrip(b"\0") == sbat.encode(), f"isn't systemd-boot-aliasos-signed {version}, or its SBAT has changed")
+    need(found[".sdmagic"].rstrip(b"\0") == f"#### LoaderInfo: systemd-boot {version}-aliasos ####".encode(), "isn't our systemd-boot")
+
+# Package versions, which the approver reads: nothing else gets through.
+KERNEL_VERSION = r"([0-9]+\.[0-9]+)(\.[0-9]+)?\.(arch[0-9]+)-([0-9]+(?:\.[0-9]+)?)"
+LOADER_VERSION = r"[0-9]+(?:\.[0-9]+)*-[0-9]+(?:\.[0-9]+)?"
+PACKAGES = {
+    "linux-aliasos": (check_kernel, KERNEL_VERSION),
+    "systemd-boot-aliasos-signed": (check_loader, LOADER_VERSION),
+}
+
+
+def main(package, version, sha256, path):
+    need(package in PACKAGES, f"{package!r} isn't a package this repository signs")
+    check, version_form = PACKAGES[package]
+    need(len(version) <= 40 and re.fullmatch(version_form, version), f"{version[:40]!r} isn't a {package} version")
+    need(re.fullmatch(r"[0-9a-f]{64}", sha256), "the SHA-256 has to be 64 lowercase hex digits")
+    with open(path, "rb") as f:
+        data = f.read(MAX_SIZE + 1)
+    need(len(data) <= MAX_SIZE, "too large")
+    actual = hashlib.sha256(data).hexdigest()
+    need(actual == sha256, f"the file's SHA-256 is {actual}, not {sha256}")
+    try:
+        check(data, sections(data), version)
+    except (struct.error, UnicodeDecodeError) as e:
+        raise Refused(f"can't be read as an EFI file ({e})") from e
+    print(f"{package} {version}\n{sha256}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 5:
+        sys.exit(__doc__)
+    try:
+        main(*sys.argv[1:])
+    except Refused as e:
+        sys.exit(f"refused: {e}")

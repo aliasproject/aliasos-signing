@@ -1,0 +1,34 @@
+#!/bin/bash
+# bin/sign-efi <file> <signature> — sign an EFI file with the Google Cloud key
+# and write the detached signature, once it verifies against certs/root.pem.
+#
+# KMS_KEY    the key version: projects/…/keyRings/…/cryptoKeys/…/cryptoKeyVersions/…
+# KMS_TOKEN  a short-lived Google Cloud access token
+# JSIGN      the Jsign jar (bin/get-jsign downloads it)
+# CERTS      the directory with signing.pem and root.pem (default: certs/)
+
+set -euo pipefail
+
+root=$(realpath "${BASH_SOURCE[0]%/*}/..")
+certs="${CERTS:-$root/certs}"
+file="$1" signature="$2"
+: "${KMS_TOKEN:?}" "${JSIGN:?}"
+[[ ${KMS_KEY:-} =~ ^(projects/[^/]+/locations/[^/]+/keyRings/[^/]+)/cryptoKeys/([^/]+/cryptoKeyVersions/[0-9]+)$ ]] ||
+  { echo "KMS_KEY doesn't name a key version" >&2; exit 1; }
+keyring="${BASH_REMATCH[1]}" key="${BASH_REMATCH[2]}"
+for cert in signing root; do
+  [[ -s $certs/$cert.pem ]] || { echo "there is no $certs/$cert.pem" >&2; exit 1; }
+done
+
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+cp "$file" "$work/signed.efi"
+java -jar "$JSIGN" --storetype GOOGLECLOUD --keystore "$keyring" --storepass env:KMS_TOKEN \
+  --alias "$key" --certfile "$certs/signing.pem" --alg SHA-256 "$work/signed.efi"
+sbattach --detach "$work/detached.sig" "$work/signed.efi"
+
+# What aliasos-pkgs will do: attach the signature to the unsigned file.
+cp "$file" "$work/check.efi"
+sbattach --attach "$work/detached.sig" "$work/check.efi"
+sbverify --cert "$certs/root.pem" "$work/check.efi" ||
+  { echo "the signature doesn't verify against $certs/root.pem" >&2; exit 1; }
+cp "$work/detached.sig" "$signature"
