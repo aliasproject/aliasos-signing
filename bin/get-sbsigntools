@@ -1,0 +1,11 @@
+#!/bin/bash
+# bin/get-sbsigntools <dir> — Ubuntu 24.04's sbsigntool, pinned and unpacked
+# into <dir>/usr/bin without installing it: no root, no package scripts.
+set -euo pipefail
+url=http://archive.ubuntu.com/ubuntu/pool/main/s/sbsigntool/sbsigntool_0.9.4-3.1ubuntu7_amd64.deb
+sha256=ae14776b92b5ae136c1a122086eadedd2110075319df4f54632fba717c85c35f
+mkdir -p "$1"
+curl -fsSL --retry 3 -o "$1/sbsigntool.deb" "$url"
+echo "$sha256  $1/sbsigntool.deb" | sha256sum --check --quiet || { rm -f "$1/sbsigntool.deb"; exit 1; }
+dpkg-deb -x "$1/sbsigntool.deb" "$1"
+rm "$1/sbsigntool.deb"

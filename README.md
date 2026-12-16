@@ -29,6 +29,18 @@ GitHub issues for one approved run from `main`.
 
 ## What it needs
 
+- The Google Cloud provider has to accept only the approved job. Any job here
+  can ask GitHub for a token, so the provider's condition is what limits
+  signing to this one:
+
+  ```
+  assertion.repository_id == '1499861843'
+  && assertion.environment == 'secure-boot-signing'
+  && assertion.ref == 'refs/heads/main'
+  && assertion.job_workflow_ref == 'aliasproject/aliasos-signing/.github/workflows/sign.yml@refs/heads/main'
+  ```
+
+  `test/check-workflows` checks that only that job asks for a token.
 - `certs/root.pem` and `certs/signing.pem`, the public certificates. Until they
   exist, a run stops before it asks for approval.
 - Two variables on the `secure-boot-signing` environment:
@@ -46,4 +58,5 @@ certificate.
 ```bash
 bin/get-jsign /tmp/jsign.jar
 JSIGN=/tmp/jsign.jar test/run   # python3, openssl, java, sbsigntools
+test/check-workflows            # python3-yaml
 ```

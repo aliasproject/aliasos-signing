@@ -43,6 +43,13 @@ refuses "a SHA-256 that isn't one" "64 lowercase hex" linux-aliasos "$kernel_ver
 refuses "a package we don't sign" "isn't a package" linux "$kernel_version" "$(sha kernel.efi)" kernel.efi
 refuses "another kernel version" "not 7.3.9-arch1-1-aliasos" linux-aliasos 7.3.9.arch1-1 "$(sha kernel.efi)" kernel.efi
 refuses "a version that isn't one" "isn't a linux-aliasos version" linux-aliasos '7.3.8.arch1-1 x' "$(sha kernel.efi)" kernel.efi
+# The approver reads the version: no Markdown, spaces or padding in it, even
+# when a forged file carries the same text.
+for bad in '262.2-1` [Approve](https://example.com) `' "262.2-1 $(sha loader.efi)" "262.2-1$(printf '%0300d' 0)"; do
+  make_efi loader "$bad" forged.efi
+  refuses "a loader version of ${#bad} characters with ${bad:7:2}" "isn't a systemd-boot-aliasos-signed version" \
+    systemd-boot-aliasos-signed "$bad" "$(sha forged.efi)" forged.efi
+done
 refuses "another loader version" "isn't systemd-boot-aliasos-signed 262.3-1" systemd-boot-aliasos-signed 262.3-1 "$(sha loader.efi)" loader.efi
 refuses "the loader as the kernel" "unexpected sections" linux-aliasos "$kernel_version" "$(sha loader.efi)" loader.efi
 refuses "the kernel as the loader" "unexpected sections" systemd-boot-aliasos-signed 262.2-1 "$(sha kernel.efi)" kernel.efi
@@ -53,6 +60,8 @@ refuse_changed() { # refuse_changed <description> <change> <expected words>
   refuses "$1" "$3" systemd-boot-aliasos-signed 262.2-1 "$(sha changed.efi)" changed.efi
 }
 refuse_changed "a loader with an initramfs inside" extra-section "unexpected sections"
+refuse_changed "a loader with another SBAT row" extra-row "its SBAT has changed"
+refuse_changed "a loader of another SBAT generation" generation "its SBAT has changed"
 refuse_changed "an ARM file" arm "not an x86_64"
 refuse_changed "a file that isn't an EFI application" not-efi "not an EFI application"
 refuse_changed "data after the last section" appended "after its last section"

@@ -15,6 +15,8 @@ import struct
 import sys
 
 MAX_SIZE = 64 * 1024 * 1024
+# Goes up with _sbat_generation in aliasos-pkgs, when old loaders are revoked.
+SBAT_GENERATION = 1
 
 
 class Refused(Exception):
@@ -60,8 +62,7 @@ def check_kernel(data, found, version):
     at = struct.unpack_from("<H", data, 0x20E)[0] + 0x200
     banner = data[at : at + 512].split(b"\0")[0].decode("ascii", "replace")
     # Package 7.3.8.arch1-1 is release 7.3.8-arch1-1-aliasos; 7.4.arch1 is 7.4.0.
-    match = re.fullmatch(r"(\d+\.\d+)(\.\d+)?\.(arch\d+)-(\d+(?:\.\d+)?)", version)
-    need(match, f"{version} isn't a linux-aliasos version")
+    match = re.fullmatch(KERNEL_VERSION, version)
     base, patch, arch, rel = match.groups()
     release = f"{base}{patch or '.0'}-{arch}-{rel}-aliasos"
     need(banner.startswith(f"{release} (linux-aliasos@aliasos) "), f"is kernel '{banner[:60]}', not {release}")
@@ -72,18 +73,28 @@ def check_loader(_data, found, version):
         set(found) == {".text", ".rodata", ".data", ".sbat", ".sdmagic", ".osrel", ".reloc"},
         f"has unexpected sections: {' '.join(found)}",
     )
-    row = f"systemd-boot.aliasos,1,aliasOS,systemd-boot-aliasos-signed,{version},https://aliasos.org"
-    # The generation after the name goes up when old loaders are revoked.
-    rows = [re.sub(r"^(systemd-boot\.aliasos),\d+,", r"\1,1,", r) for r in found[".sbat"].rstrip(b"\0").decode().split("\n")]
-    need(row in rows, f"isn't systemd-boot-aliasos-signed {version}")
+    upstream = re.match(r"\d+", version).group()
+    sbat = (
+        "sbat,1,SBAT Version,sbat,1,https://github.com/rhboot/shim/blob/main/SBAT.md\n"
+        f"systemd-boot,1,The systemd Developers,systemd,{upstream},https://systemd.io/\n"
+        f"systemd-boot.aliasos,{SBAT_GENERATION},aliasOS,systemd-boot-aliasos-signed,{version},https://aliasos.org\n"
+    )
+    need(found[".sbat"].rstrip(b"\0") == sbat.encode(), f"isn't systemd-boot-aliasos-signed {version}, or its SBAT has changed")
     need(found[".sdmagic"].rstrip(b"\0") == f"#### LoaderInfo: systemd-boot {version}-aliasos ####".encode(), "isn't our systemd-boot")
 
-
-PACKAGES = {"linux-aliasos": check_kernel, "systemd-boot-aliasos-signed": check_loader}
+# Package versions, which the approver reads: nothing else gets through.
+KERNEL_VERSION = r"(\d+\.\d+)(\.\d+)?\.(arch\d+)-(\d+(?:\.\d+)?)"
+LOADER_VERSION = r"\d+(?:\.\d+)*-\d+(?:\.\d+)?"
+PACKAGES = {
+    "linux-aliasos": (check_kernel, KERNEL_VERSION),
+    "systemd-boot-aliasos-signed": (check_loader, LOADER_VERSION),
+}
 
 
 def main(package, version, sha256, path):
     need(package in PACKAGES, f"{package!r} isn't a package this repository signs")
+    check, version_form = PACKAGES[package]
+    need(len(version) <= 40 and re.fullmatch(version_form, version), f"{version[:40]!r} isn't a {package} version")
     need(re.fullmatch(r"[0-9a-f]{64}", sha256), "the SHA-256 has to be 64 lowercase hex digits")
     with open(path, "rb") as f:
         data = f.read(MAX_SIZE + 1)
@@ -91,7 +102,7 @@ def main(package, version, sha256, path):
     actual = hashlib.sha256(data).hexdigest()
     need(actual == sha256, f"the file's SHA-256 is {actual}, not {sha256}")
     try:
-        PACKAGES[package](data, sections(data), version)
+        check(data, sections(data), version)
     except (struct.error, UnicodeDecodeError) as e:
         raise Refused(f"can't be read as an EFI file ({e})") from e
     print(f"{package} {version}\n{sha256}")

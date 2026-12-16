@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""test/check-workflows — the promises the Sign workflow makes, checked in its
+YAML: only main, the key only in the approved job, every action pinned."""
+
+import pathlib
+import re
+import sys
+
+import yaml
+
+root = pathlib.Path(__file__).resolve().parent.parent / ".github/workflows"
+problems = []
+
+
+def need(ok, why):
+    if not ok:
+        problems.append(why)
+
+
+sign = yaml.safe_load((root / "sign.yml").read_text())
+jobs = sign["jobs"]
+need(list(sign[True]) == ["workflow_dispatch"], "sign.yml starts only by hand")
+need(sign.get("permissions") == {}, "sign.yml grants nothing by default")
+need(jobs["check"].get("if") == "github.ref == 'refs/heads/main'", "check runs only from main")
+need(jobs["sign"].get("needs") == "check", "sign needs check")
+need(jobs["sign"].get("environment") == "secure-boot-signing", "sign waits in the secure-boot-signing environment")
+need(jobs["sign"].get("permissions") == {"contents": "read", "id-token": "write"}, "sign may read and get a token")
+need(jobs["publish"].get("permissions") == {"contents": "write"}, "publish may write, and has no token")
+for name, job in jobs.items():
+    need(name == "sign" or "id-token" not in (job.get("permissions") or {}), f"only sign gets a token, not {name}")
+    need(name == "sign" or "environment" not in job, f"only sign uses the environment, not {name}")
+    need(str(job.get("runs-on", "")).startswith("ubuntu-"), f"{name} runs on GitHub's machines")
+
+for path in sorted(root.glob("*.yml")):
+    workflow = yaml.safe_load(path.read_text())
+    for name, job in workflow["jobs"].items():
+        if path.name != "sign.yml":
+            need("id-token" not in str(workflow.get("permissions")) + str(job.get("permissions")), f"{path.name} gets no token")
+            need("environment" not in job, f"{path.name} uses no environment")
+        for step in job.get("steps", []):
+            if "uses" in step:
+                need(re.fullmatch(r"[\w.-]+/[\w.-]+@[0-9a-f]{40}", step["uses"]), f"{path.name}: {step['uses']} is pinned to a commit")
+
+if problems:
+    sys.exit("\n".join(f"not ok - {p}" for p in problems))
+print("ok - the workflows")
