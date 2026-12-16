@@ -48,6 +48,12 @@ for path in sorted(root.glob("*.yml")):
             need("id-token" not in top and "id-token" not in mine, f"{path.name} {name} gets no token")
             need("environment" not in job, f"{path.name} {name} uses no environment")
         need(job.get("runs-on") == RUNNER, f"{path.name} {name} runs on {RUNNER}")
+        # Nothing of this repository is there until a job checks it out.
+        checked_out = False
+        for step in job.get("steps", []):
+            checked_out |= str(step.get("uses", "")).startswith("actions/checkout@")
+            need(checked_out or not re.search(r"(^|[\s/])(bin|test)/", str(step.get("run", ""))),
+                 f"{path.name} {name}: checks out the repository before running {step.get('name', 'a step')}")
     for number, line in enumerate(text.splitlines(), 1):
         if re.match(r"\s*(- )?uses:", line):
             need(re.search(r"uses: [\w.-]+/[\w./-]+@[0-9a-f]{40} # v[0-9][0-9.]*$", line),

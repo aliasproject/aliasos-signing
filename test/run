@@ -143,24 +143,37 @@ CERTS="$work/other" doesnt_sign "no signature leaves when it doesn't verify agai
 CERTS="$work/none" doesnt_sign "nothing before there are certificates" "there is no"
 
 # --- bin/publish-signature ---------------------------------------------------
-# Three runs finishing together: the release is made by another run between
-# this one's look and its create, and the first upload fails.
+# A stand-in gh. FAKE_VIEW says what `release view` answers: "missing" until a
+# create (which reports that another run made it first), "error", or "ok".
 mkdir fakegh
 cat >fakegh/gh <<'GH'
 #!/bin/bash
 echo "$*" >>gh.log
 case "$1 $2" in
-  "release view") [[ -e made ]] ;;
+  "release view")
+    case $FAKE_VIEW in
+      missing) [[ -e made ]] || { echo "release not found" >&2; exit 1; } ;;
+      error) echo "HTTP 502: Bad Gateway" >&2; exit 1 ;;
+    esac ;;
   "release create") touch made; echo "a release with the same tag name already exists" >&2; exit 1 ;;
-  "release upload") [[ $(grep -c upload gh.log) -ge 2 ]] ;;
+  "release upload") [[ $FAKE_UPLOAD == ok || $(grep -c upload gh.log) -ge 2 ]] ;;
 esac
 GH
 chmod +x fakegh/gh; touch one.sig
-out=$(PATH="$work/fakegh:$PATH" PUBLISH_RETRY_SECONDS=0 "$root/bin/publish-signature" one.sig 2>&1) || fail "a signature is added when another run made the release first" "$out"
-[[ $(grep -c 'release upload signatures one.sig --clobber' gh.log) == 2 ]] || fail "a signature is added when another run made the release first" "$(<gh.log)"
+publish_signature() { rm -f gh.log made; PATH="$work/fakegh:$PATH" PUBLISH_RETRY_SECONDS=0 "$root/bin/publish-signature" one.sig 2>&1; }
+out=$(FAKE_VIEW=missing FAKE_UPLOAD=flaky publish_signature) || fail "a signature is added when another run made the release first" "$out"
+[[ $(grep -c 'release create' gh.log) == 1 && $(grep -c 'release upload signatures one.sig --clobber' gh.log) == 2 ]] ||
+  fail "a signature is added when another run made the release first" "$(<gh.log)"
 pass "a signature is added when another run made the release first, after a failed upload"
+out=$(FAKE_VIEW=error FAKE_UPLOAD=ok publish_signature) && fail "a failed lookup isn't taken for a missing release" "$out"
+[[ $out == *"HTTP 502"* ]] && ! grep -q 'release create' gh.log && [[ $(grep -c 'release view' gh.log) == 5 ]] ||
+  fail "a failed lookup isn't taken for a missing release" "$out"$'\n'"$(<gh.log)"
+pass "a failed lookup isn't taken for a missing release, and is reported"
+out=$(FAKE_VIEW=ok FAKE_UPLOAD=ok publish_signature) || fail "an existing release takes the upload" "$out"
+! grep -q 'release create' gh.log || fail "an existing release takes the upload" "$(<gh.log)"
+pass "an existing release takes the upload"
 printf '#!/bin/bash\nexit 1\n' >fakegh/gh
-out=$(PATH="$work/fakegh:$PATH" PUBLISH_RETRY_SECONDS=0 "$root/bin/publish-signature" one.sig 2>&1) && fail "a signature that can't be added fails the run" "$out"
+out=$(publish_signature) && fail "a signature that can't be added fails the run" "$out"
 pass "a signature that can't be added fails the run"
 
 # --- real files, by hand ---------------------------------------------------
