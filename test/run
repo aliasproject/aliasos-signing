@@ -60,6 +60,23 @@ echo text >text.efi
 refuses "a file that isn't EFI at all" "not an EFI file" linux-aliasos "$kernel_version" "$(sha text.efi)" text.efi
 head -c 100 kernel.efi >short.efi
 refuses "a file cut short" "EFI" linux-aliasos "$kernel_version" "$(sha short.efi)" short.efi
+patched() { # patched <description> <expected words> <kernel|loader> <offset> <bytes>: one field changed
+  cp "$3.efi" patched.efi
+  printf "$5" | dd of=patched.efi bs=1 seek="$4" conv=notrunc status=none
+  if [[ $3 == kernel ]]; then refuses "$1" "$2" linux-aliasos "$kernel_version" "$(sha patched.efi)" patched.efi
+  else refuses "$1" "$2" systemd-boot-aliasos-signed 262.2-1 "$(sha patched.efi)" patched.efi; fi
+}
+# Where test/make-efi puts things: the PE header at 0x40, the optional header
+# at 0x58, the section table at 0x148, the loader's .sdmagic at 0x1800.
+patched "a file with no PE header" "not an EFI file" loader $((0x40)) 'XX'
+patched "a 32-bit file" "not a 64-bit EFI file" loader $((0x58)) '\x0b\x01'
+patched "a file with no room for a signature" "no room for a signature" loader $((0x58 + 108)) '\x04'
+patched "two sections with one name" "two .text sections" loader $((0x148 + 40)) '.text\0\0\0'
+patched "a section that runs past the end" "cut short in .reloc" loader $((0x148 + 40 * 6 + 17)) '\x10'
+patched "a kernel with no boot header" "not a Linux kernel" kernel $((0x202)) 'XXXX'
+patched "a loader with another name inside" "isn't our systemd-boot" loader $((0x1800 + 5)) 'X'
+truncate -s 65M huge.efi
+refuses "a file too large to be ours" "too large" linux-aliasos "$kernel_version" "$(sha huge.efi)" huge.efi
 
 # --- bin/sign-efi ----------------------------------------------------------
 # The certificates have the shape the real ones have: a root, and a signing
