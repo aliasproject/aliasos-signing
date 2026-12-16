@@ -81,6 +81,7 @@ jobs:
           create_credentials_file: false
       - name: Sign
         env:
+          # Version 2 of the key, RSA-4096.
           KMS_KEY: ${{ vars.KMS_KEY }}
           KMS_TOKEN: ${{ steps.google.outputs.auth_token }}
         run: |

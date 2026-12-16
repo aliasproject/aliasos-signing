@@ -33,7 +33,7 @@ GitHub issues for one approved run from `main`.
   exist, a run stops before it asks for approval.
 - Two variables on the `secure-boot-signing` environment:
   - `GOOGLE_PROVIDER`: the workload identity provider's full name
-  - `KMS_KEY`: the key version's full name
+  - `KMS_KEY`: the full name of version 2 of the key (RSA-4096)
 
   They aren't secrets, but they show in the public run logs.
 

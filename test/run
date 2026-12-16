@@ -84,22 +84,22 @@ refuses "a file too large to be ours" "too large" linux-aliasos "$kernel_version
 quiet() { "$@" >step.log 2>&1 || fail "$*" "$(<step.log)"; }
 new_root() { # new_root <dir>: a root, and a certificate from it for kms.key
   mkdir "$1"
-  quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout "$1/root.key" -out "$1/root.pem" -subj "/CN=Throwaway root" -days 2 \
+  quiet openssl req -x509 -newkey rsa:4096 -nodes -keyout "$1/root.key" -out "$1/root.pem" -subj "/CN=Throwaway root" -days 2 \
     -addext basicConstraints=critical,CA:TRUE -addext keyUsage=critical,keyCertSign,cRLSign
   quiet openssl req -new -key kms.key -out "$1/signing.csr" -subj "/CN=Throwaway signer"
   quiet openssl x509 -req -in "$1/signing.csr" -CA "$1/root.pem" -CAkey "$1/root.key" -CAcreateserial -out "$1/signing.pem" -days 2 \
     -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\nextendedKeyUsage=codeSigning\n')
 }
-quiet openssl genrsa -out kms.key 2048
+quiet openssl genrsa -out kms.key 4096
 new_root certs
 new_root other
-quiet openssl req -x509 -newkey rsa:2048 -nodes -keyout tls.key -out tls.pem -subj "/CN=cloudkms.googleapis.com" -days 2 \
+quiet openssl req -x509 -newkey rsa:4096 -nodes -keyout tls.key -out tls.pem -subj "/CN=cloudkms.googleapis.com" -days 2 \
   -addext subjectAltName=DNS:cloudkms.googleapis.com
 quiet keytool -importcert -noprompt -alias tls -file tls.pem -keystore trust.p12 -storetype PKCS12 -storepass changeit
 "$root/test/fake-kms" kms.key tls.pem tls.key port & kms=$!
 for _ in {1..50}; do [[ -s port ]] && break; sleep 0.1; done
 export JAVA_TOOL_OPTIONS="-Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=$(<port) -Djavax.net.ssl.trustStore=$work/trust.p12 -Djavax.net.ssl.trustStorePassword=changeit"
-export KMS_KEY=projects/test/locations/here/keyRings/ring/cryptoKeys/key/cryptoKeyVersions/1 KMS_TOKEN=throwaway-token CERTS="$work/certs"
+export KMS_KEY=projects/test/locations/here/keyRings/ring/cryptoKeys/key/cryptoKeyVersions/2 KMS_TOKEN=throwaway-token CERTS="$work/certs"
 
 signs() { # signs <description> <file>
   local out before; before=$(sha "$2"); rm -f out.sig

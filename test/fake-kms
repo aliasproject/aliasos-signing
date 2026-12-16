@@ -11,7 +11,7 @@ import subprocess
 import sys
 
 key, tls_cert, tls_key, port_file = sys.argv[1:]
-PATH = "/v1/projects/test/locations/here/keyRings/ring/cryptoKeys/key/cryptoKeyVersions/1:asymmetricSign"
+PATH = "/v1/projects/test/locations/here/keyRings/ring/cryptoKeys/key/cryptoKeyVersions/2:asymmetricSign"
 tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 tls.load_cert_chain(tls_cert, tls_key)
 
